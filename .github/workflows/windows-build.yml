@@ -1,0 +1,63 @@
+name: Build Windows x64 NSIS Installer (Manual Only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-installer:
+    name: Build & Verify Parallax-Setup-0.4.2.exe (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22.20.0
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.20.0'
+          cache: 'npm'
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Run static typecheck
+        run: npm run typecheck
+
+      - name: Run all 76 unit & security regression tests
+        run: npx vitest run --no-color
+
+      - name: Build Windows x64 NSIS installer
+        run: npm run dist:win
+
+      - name: Verify installer existence, size, and SHA-256 checksum
+        shell: pwsh
+        run: |
+          $exePath = "release\Parallax-Setup-0.4.2.exe"
+          if (-not (Test-Path $exePath)) {
+            Write-Error "Installer not found at $exePath"
+            exit 1
+          }
+          $item = Get-Item $exePath
+          Write-Host "Installer Path: $($item.FullName)"
+          Write-Host "Installer Size (Bytes): $($item.Length)"
+          Write-Host "Installer Size (MB): $([math]::Round($item.Length / 1MB, 2)) MB"
+          if ($item.Length -lt 50000000) {
+            Write-Error "Installer size is unexpectedly small (< 50MB). Aborting."
+            exit 1
+          }
+          $hash = (Get-FileHash $exePath -Algorithm SHA256).Hash.ToLower()
+          "$hash  Parallax-Setup-0.4.2.exe" | Tee-Object -FilePath "release\Parallax-Setup-0.4.2.exe.sha256"
+          Write-Host "### Windows Installer SHA-256: $hash" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload Windows x64 NSIS Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Parallax-Windows-x64-Installer-v0.3-rc6
+          path: |
+            release/Parallax-Setup-0.4.2.exe
+            release/Parallax-Setup-0.4.2.exe.sha256
+          if-no-files-found: error
+          retention-days: 14

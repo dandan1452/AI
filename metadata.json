@@ -1,0 +1,6 @@
+{
+  "name": "Parallax 双 AI 群聊 (DeepSeek × 火山方舟豆包)",
+  "description": "面向普通用户的本地安全双 AI 群聊桌面与 Web 应用，基于 Houchen181/parallax (MIT) 底座，支持 DeepSeek 2026 最新模型与火山方舟（豆包）双模式流式互读群聊。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
