@@ -10,7 +10,7 @@ import {
 import { DAILY_ICEBREAKER_TOPICS, sendPrompt } from '../lib/engine'
 import { DEMO_PROVIDER_ID, providerIdentityBadge } from '../lib/providers/presets'
 import type { Session } from '../lib/types'
-import { defaultFreeformPersonaFor, modelLabel, providerReady, useFeatures, useStore } from '../store'
+import { modelLabel, providerReady, useFeatures, useStore } from '../store'
 import { MessageView } from './MessageView'
 import { ModelPicker } from './ModelPicker'
 import { ParticipantsBar } from './ParticipantsBar'
@@ -88,9 +88,8 @@ function EmptyState({ session, compact }: { session: Session; compact: boolean }
               const prov = providers.find((x) => x.id === p.providerId)
               const demo = p.providerId === DEMO_PROVIDER_ID
               const personaPreview =
-                p.freeformPersona ??
-                defaultFreeformPersonaFor(p) ??
-                ([p.character, p.style].filter(Boolean).join(' · ') || '日常群聊搭子')
+                p.freeformPersona?.trim() ||
+                ([p.character, p.style].filter(Boolean).join(' · ') || '默认无预设人设（点击可自由输入）')
               return (
                 <button
                   key={p.id}
@@ -120,6 +119,11 @@ function EmptyState({ session, compact }: { session: Session; compact: boolean }
                       >
                         {providerIdentityBadge(prov)}
                       </span>
+                      {!demo && (
+                        <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] font-normal text-subtle">
+                          {p.modelId}
+                        </span>
+                      )}
                     </div>
                     <div className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-muted">
                       {personaPreview}

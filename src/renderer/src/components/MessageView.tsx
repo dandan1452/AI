@@ -13,6 +13,7 @@ import {
 import { editAndResend, regenerate } from '../lib/engine'
 import { formatCount, formatSeconds, tokensPerSecond } from '../lib/format'
 import { openExternal } from '../lib/platform'
+import { classifyAssistantModelSnapshot } from '../lib/prompt'
 import { CHATGPT_SETTINGS_CODES, CHATGPT_USAGE_LIMIT, CHATGPT_USAGE_URL } from '../lib/providers/chatgpt'
 import { DEMO_PROVIDER_ID, providerIdentityBadge } from '../lib/providers/presets'
 import type { Message, MessageMetrics, Participant } from '../lib/types'
@@ -190,12 +191,36 @@ function AssistantMessage({
   const openSettings = useStore((s) => s.openSettings)
   const openPersonaEditor = useStore((s) => s.openPersonaEditor)
   const providers = useStore((s) => s.providers)
-  const providerId = participant?.providerId ?? message.model?.providerId ?? ''
-  const modelId = participant?.modelId ?? message.model?.modelId ?? ''
-  const provider = providers.find((p) => p.id === providerId)
-  const isDemo = providerId === DEMO_PROVIDER_ID || provider?.kind === 'demo'
-  const identityBadge = providerIdentityBadge(provider)
-  const name = participant?.name ?? message.model?.label ?? 'AI 群友'
+
+  const snapshotTrust = classifyAssistantModelSnapshot(message)
+  const isVerifiedReal = snapshotTrust === 'verified-real'
+  const isDemo = snapshotTrust === 'demo'
+  const isUnverifiedLegacy = snapshotTrust === 'unverified-or-partial'
+  const snapshotProviderId = isVerifiedReal
+    ? message.model!.providerId
+    : isDemo
+      ? (message.model?.providerId || DEMO_PROVIDER_ID)
+      : ''
+  const snapshotModelId = isVerifiedReal || isDemo ? (message.model?.modelId ?? '') : ''
+  const provider = snapshotProviderId ? providers.find((p) => p.id === snapshotProviderId) : undefined
+  const identityBadge = (() => {
+    if (isUnverifiedLegacy) return '历史消息 · 未记录模型快照'
+    if (isDemo) return '模拟体验 · 非真实 API'
+    if (provider) return providerIdentityBadge(provider)
+    const pid = snapshotProviderId.toLowerCase()
+    if (pid.startsWith('deepseek')) return 'DeepSeek'
+    if (pid.startsWith('doubao')) return '火山方舟·豆包'
+    return providerIdentityBadge(undefined)
+  })()
+
+  const sameServiceAsCurrentParticipant = Boolean(
+    (isVerifiedReal || isDemo) && participant && participant.providerId === snapshotProviderId,
+  )
+  const name = sameServiceAsCurrentParticipant
+    ? (participant?.name || message.model?.label || 'AI 群友')
+    : (message.model?.label || participant?.name || 'AI 群友')
+  const avatarDataUrl = sameServiceAsCurrentParticipant ? participant?.avatarDataUrl : undefined
+  const avatarId = sameServiceAsCurrentParticipant ? participant?.id : undefined
   const color = participant?.color ?? '#4d6bfe'
   const streaming = message.status === 'streaming'
   const metrics = showMetrics && !streaming ? metricParts(message.metrics) : []
@@ -214,6 +239,9 @@ function AssistantMessage({
       data-testid="assistant-message-item"
       data-message-status={message.status ?? 'done'}
       data-speaker-name={name}
+      data-snapshot-trust={snapshotTrust}
+      data-snapshot-provider-id={snapshotProviderId || 'unverified'}
+      data-snapshot-model-id={snapshotModelId || 'unverified'}
     >
       <button
         type="button"
@@ -222,12 +250,12 @@ function AssistantMessage({
         className="pt-0.5 transition-transform hover:scale-105 focus:outline-none"
       >
         <Avatar
-          id={participant?.id}
+          id={avatarId}
           color={color}
           name={name}
-          avatarDataUrl={participant?.avatarDataUrl}
-          providerId={providerId}
-          modelId={modelId}
+          avatarDataUrl={avatarDataUrl}
+          providerId={snapshotProviderId}
+          modelId={snapshotModelId}
           size="lg"
         />
       </button>
@@ -242,18 +270,22 @@ function AssistantMessage({
             </span>
           )}
           <span
+            data-testid="assistant-identity-badge"
             className={cn(
               'inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium',
-              isDemo ? 'bg-warn-soft text-warn' : 'bg-sidebar text-muted',
+              isDemo || isUnverifiedLegacy ? 'bg-warn-soft text-warn' : 'bg-sidebar text-muted',
             )}
           >
             {identityBadge}
           </span>
-          {showMetrics && message.model && !isDemo && (
-            <span className="truncate font-mono text-[11px] text-subtle">
-              {message.metrics?.servedBy && message.metrics.servedBy !== message.model.modelId
-                ? `${message.model.modelId} (实际响应: ${message.metrics.servedBy})`
-                : message.metrics?.servedBy ?? message.model.modelId}
+          {isVerifiedReal && (
+            <span
+              data-testid="assistant-model-identity"
+              className="truncate rounded bg-sidebar/80 px-1.5 py-0.5 font-mono text-[11px] text-subtle"
+            >
+              {message.metrics?.servedBy && message.metrics.servedBy !== snapshotModelId
+                ? `请求: ${snapshotModelId} · 实际响应: ${message.metrics.servedBy}`
+                : message.metrics?.servedBy ?? snapshotModelId}
             </span>
           )}
           {message.starred && <Star className="size-3.5 fill-current text-warn" />}
@@ -284,7 +316,11 @@ function AssistantMessage({
                   </Button>
                 )}
                 {needsSettings && (
-                  <Button size="sm" variant="secondary" onClick={() => openSettings('providers', providerId || undefined)}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => openSettings('providers', snapshotProviderId || participant?.providerId || undefined)}
+                  >
                     打开模型连接设置
                   </Button>
                 )}

@@ -382,7 +382,7 @@ async function generate(
         provider,
         model: findModel(provider, participant.modelId),
         system: systemPromptFor(session, participant, state.settings),
-        messages: group ? groupTurns(session, participant, history) : chatTurns(history),
+        messages: group ? groupTurns(session, participant, history) : chatTurns(history, participant),
         temperature: state.settings.temperature,
         maxOutputTokens: group ? Math.min(state.settings.maxOutputTokens, GROUP_DEFAULT_MAX_OUTPUT_TOKENS) : state.settings.maxOutputTokens,
         signal: timeoutController.signal,

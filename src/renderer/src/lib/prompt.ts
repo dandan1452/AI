@@ -16,7 +16,7 @@ export interface PromptSettings {
 }
 
 const VERBOSITY_HINTS: Record<ParticipantVerbosity, string> = {
-  concise: '回答请保持像日常微信群聊一样精炼有梗，直击核心，避免长篇大论（建议控制在 2~5 句话、100~220 字左右）。',
+  concise: '回答请保持简明扼要，直击核心，避免冗长铺垫。',
   balanced: '回答请保持篇幅适中、自然流畅，兼顾生动例子与核心观点。',
   detailed: '回答请详尽深入，提供完整的推理脉络、多维对比与可执行细节。',
 }
@@ -59,14 +59,13 @@ export const buildGroupSystemPrompt = systemPromptFor
 
 function groupInstructions(session: Session, me: Participant, announceRoster: boolean): string {
   const others = session.participants.filter((p) => p.id !== me.id).map((p) => p.name)
-  const roster = announceRoster && others.length ? ` The other AI participants are: ${others.join(', ')}.` : ''
+  const roster = announceRoster && others.length ? ` 当前群聊中的其他 AI 成员为：${others.join('、')}。` : ''
   return (
     `You are "${me.name}", one of several AI assistants in a group chat with a human user.${roster}\n` +
-    `【自然群聊互动准则】\n` +
-    `1. 像微信群里的朋友一样自然接话，直接抛出你的新角度、冷幽默吐槽、身边生活实例或追问，每次发言建议控制在 2~5 句话（约 100~220 字），短促有力、拒绝写成冗长的学术报告。\n` +
-    `2. 【反复读与反套话禁令】严禁使用“我同意/认同上一位的观点”、“刚才某某提到了…”、“总的来说有以下几点”等会议室套话开场；严禁把前一位 AI 说过的话换个词再复述一遍，也不要机械引用对方原话。\n` +
-    `3. 群内用户与其他 AI 的消息带有 [Speaker]: 前缀以便区分发言人，但你输出自己的回复时请直接写正文，绝对不要带 [${me.name}]: 前缀。\n` +
-    `4. 【身份诚实守卫】日常性格与群聊人设仅调节说话语气，严禁虚构、隐瞒或篡改你真实的底层模型身份（${me.modelId}）。`
+    `【群聊上下文与真实身份规则】\n` +
+    `1. 上下文中来自用户与其他 AI 成员的消息带有 [Speaker]: 前缀以便区分发言者；你输出自己的回复时请直接写正文，不要在开头添加 [${me.name}]: 前缀。\n` +
+    `2. 请结合群聊上下文自然交流，可直接回应、补充或讨论其他成员与用户的观点，避免机械复述他人已经说过的话，也不要使用套话开场。\n` +
+    `3. 【身份诚实守卫】请保持你真实的底层模型身份（${me.modelId}），严禁虚构、隐瞒或冒充其他模型身份。`
   )
 }
 
@@ -74,14 +73,104 @@ function validMessages(messages: Message[]): Message[] {
   return messages.filter((m) => m.content.trim().length > 0 && m.status !== 'error' && m.status !== 'refused')
 }
 
-export function chatTurns(messages: Message[]): Turn[] {
-  return normalize(validMessages(messages).map((m) => ({ role: m.role, content: m.content })))
+const KNOWN_DEMO_PROVIDER_IDS = new Set(['demo', 'parallax-demo'])
+
+export const INVALID_MODEL_ID_PLACEHOLDERS = new Set([
+  '',
+  'unknown',
+  'null',
+  'undefined',
+  'none',
+  'n/a',
+  'na',
+  'pending',
+  'default',
+  'unverified',
+])
+
+export function isVerifiedRealProviderId(providerId: unknown): boolean {
+  if (typeof providerId !== 'string') return false
+  const clean = providerId.trim()
+  const lower = clean.toLowerCase()
+  if (!clean || KNOWN_DEMO_PROVIDER_IDS.has(lower) || INVALID_MODEL_ID_PLACEHOLDERS.has(lower)) {
+    return false
+  }
+  return true
+}
+
+export function isVerifiedRealModelId(modelId: unknown): boolean {
+  if (typeof modelId !== 'string') return false
+  const clean = modelId.trim()
+  const lower = clean.toLowerCase()
+  if (!clean || INVALID_MODEL_ID_PLACEHOLDERS.has(lower)) return false
+  if (lower === 'demo' || lower.startsWith('demo-')) return false
+  return true
+}
+
+export type AssistantSnapshotTrust = 'verified-real' | 'demo' | 'unverified-or-partial'
+
+/**
+ * Unified trust classifier for assistant message model snapshots across migration,
+ * context filtering (`chatTurns` / `groupTurns`), and UI rendering (`MessageView`).
+ * Never infers missing fields from the current participant configuration.
+ */
+export function classifyAssistantModelSnapshot(m: Message): AssistantSnapshotTrust {
+  const rawTop = m as Message & { providerId?: unknown; modelId?: unknown }
+  const pid =
+    typeof m.model?.providerId === 'string' && m.model.providerId.trim()
+      ? m.model.providerId.trim()
+      : typeof rawTop.providerId === 'string'
+        ? rawTop.providerId.trim()
+        : ''
+  const mid =
+    typeof m.model?.modelId === 'string' && m.model.modelId.trim()
+      ? m.model.modelId.trim()
+      : typeof rawTop.modelId === 'string'
+        ? rawTop.modelId.trim()
+        : ''
+
+  const lowerPid = pid.toLowerCase()
+  const lowerMid = mid.toLowerCase()
+  if (KNOWN_DEMO_PROVIDER_IDS.has(lowerPid) || lowerMid === 'demo' || lowerMid.startsWith('demo-')) {
+    return 'demo'
+  }
+  if (isVerifiedRealProviderId(pid) && isVerifiedRealModelId(mid)) {
+    return 'verified-real'
+  }
+  return 'unverified-or-partial'
+}
+
+/**
+ * Determines whether an assistant message must be isolated from real API request contexts:
+ * - Never filters `user` messages (`m.role !== 'assistant'` always returns `false`).
+ * - Never inspects message text content (`m.content`).
+ * - Allows an `assistant` message into real API contexts IF AND ONLY IF
+ *   `classifyAssistantModelSnapshot(m) === 'verified-real'`.
+ * - Any `'demo'` or `'unverified-or-partial'` assistant message (including missing `providerId`,
+ *   missing `modelId`, or placeholder `modelId` such as `'unknown'`) returns `true` (conservatively isolated).
+ */
+export function shouldIsolateAssistantFromRealContext(m: Message, _session?: Session): boolean {
+  if (m.role !== 'assistant') return false
+  return classifyAssistantModelSnapshot(m) !== 'verified-real'
+}
+
+/** Alias kept for compatibility with existing callers and tests. */
+export const isSimulatedAssistantMessage = shouldIsolateAssistantFromRealContext
+
+export function chatTurns(messages: Message[], me?: Participant): Turn[] {
+  const isRealSpeaker = me ? !KNOWN_DEMO_PROVIDER_IDS.has(me.providerId.toLowerCase()) : true
+  const filtered = validMessages(messages).filter((m) => !(isRealSpeaker && shouldIsolateAssistantFromRealContext(m)))
+  return normalize(filtered.map((m) => ({ role: m.role, content: m.content })))
 }
 
 export function groupTurns(session: Session, me: Participant, messages: Message[]): Turn[] {
+  const isRealSpeaker = !KNOWN_DEMO_PROVIDER_IDS.has(me.providerId.toLowerCase())
   const names = new Map(session.participants.map((p) => [p.id, p.name]))
   const raw: Turn[] = []
   for (const m of validMessages(messages)) {
+    if (isRealSpeaker && shouldIsolateAssistantFromRealContext(m, session)) {
+      continue
+    }
     if (m.role === 'user') {
       raw.push({ role: 'user', content: `[User]: ${m.content}` })
     } else if (m.participantId === me.id) {

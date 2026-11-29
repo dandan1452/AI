@@ -295,6 +295,11 @@ export class GroupJob extends Job {
               content: text,
               createdAt: Date.now(),
               participantId: participant.id,
+              model: {
+                providerId: participant.providerId,
+                modelId: participant.modelId,
+                label: participant.name,
+              },
               status: 'done',
             }
             session.messages.push(message)

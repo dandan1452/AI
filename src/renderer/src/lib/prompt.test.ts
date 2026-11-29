@@ -5,16 +5,23 @@ import type { Message, Participant, Session, Settings } from './types'
 const alice: Participant = { id: 'a', providerId: 'p', modelId: 'm1', name: 'Claude Opus 5.5', color: '#000' }
 const bob: Participant = { id: 'b', providerId: 'p', modelId: 'm2', name: 'GPT', color: '#111' }
 
+const participantsById: Record<string, Participant> = { a: alice, b: bob }
 let n = 0
-const msg = (role: Message['role'], content: string, participantId?: string, extra: Partial<Message> = {}): Message => ({
-  id: String(n++),
-  role,
-  content,
-  createdAt: n,
-  participantId,
-  status: 'done',
-  ...extra,
-})
+const msg = (role: Message['role'], content: string, participantId?: string, extra: Partial<Message> = {}): Message => {
+  const speaker = participantId ? participantsById[participantId] : undefined
+  return {
+    id: String(n++),
+    role,
+    content,
+    createdAt: n,
+    participantId,
+    ...(role === 'assistant' && speaker
+      ? { model: { providerId: speaker.providerId, modelId: speaker.modelId, label: speaker.name } }
+      : {}),
+    status: 'done',
+    ...extra,
+  }
+}
 
 const group = (messages: Message[]): Session => ({
   id: 's',
@@ -71,7 +78,7 @@ describe('systemPromptFor', () => {
   it('adds group instructions with the roster', () => {
     const prompt = systemPromptFor(group([]), alice, settings)!
     expect(prompt).toContain('You are "Claude Opus 5.5"')
-    expect(prompt).toContain('The other AI participants are: GPT.')
+    expect(prompt).toContain('当前群聊中的其他 AI 成员为：GPT。')
   })
 })
 

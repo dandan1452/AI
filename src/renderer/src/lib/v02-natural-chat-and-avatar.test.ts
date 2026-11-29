@@ -84,19 +84,23 @@ describe('V0.2 Natural Auto Group Chat, Mid-Chat Interjection & Safe Custom Avat
       expect(session.participants).toHaveLength(2)
       const [deepseekP, doubaoP] = session.participants
 
-      // Verify V0.2 everyday personas (de-engineered)
-      expect(deepseekP.style).toContain('敏锐幽默')
-      expect(deepseekP.character).toContain('理科损友')
-      expect(deepseekP.verbosity).toBe('concise')
+      // Verify V0.3.1 clean default participants (no forced hidden persona, clean display names)
+      expect(deepseekP.name).toBe('DeepSeek')
+      expect(deepseekP.freeformPersona).toBeUndefined()
+      expect(deepseekP.style).toBeUndefined()
+      expect(deepseekP.character).toBeUndefined()
+      expect(deepseekP.verbosity).toBeUndefined()
 
-      expect(doubaoP.style).toContain('温暖风趣')
-      expect(doubaoP.character).toContain('聊天搭子')
-      expect(doubaoP.verbosity).toBe('concise')
+      expect(doubaoP.name).toBe('豆包')
+      expect(doubaoP.freeformPersona).toBeUndefined()
+      expect(doubaoP.style).toBeUndefined()
+      expect(doubaoP.character).toBeUndefined()
+      expect(doubaoP.verbosity).toBeUndefined()
 
-      // Verify systemPromptFor includes anti-cliche rules AND identity honesty guard
+      // Verify systemPromptFor includes clean group context rules AND identity honesty guard
       const dsPrompt = systemPromptFor(session, deepseekP, useStore.getState().settings)!
-      expect(dsPrompt).toContain('【反复读与反套话禁令】')
-      expect(dsPrompt).toContain('严禁使用“我同意/认同上一位的观点”')
+      expect(dsPrompt).toContain('【群聊上下文与真实身份规则】')
+      expect(dsPrompt).toContain('避免机械复述他人已经说过的话，也不要使用套话开场')
       expect(dsPrompt).toContain('【身份诚实守卫】')
       expect(dsPrompt).toContain('deepseek-flash')
 

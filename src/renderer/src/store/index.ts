@@ -6,7 +6,7 @@ import type { ChatGPTAccount } from '../../../shared/bridge'
 import { isSafeAvatarDataUrl } from '../lib/avatar'
 import { listSavedKeys, redactSecrets, removeKey } from '../lib/keys'
 import { bridge, hasBackend, newId } from '../lib/platform'
-import { autoTitle } from '../lib/prompt'
+import { autoTitle, isVerifiedRealModelId, isVerifiedRealProviderId } from '../lib/prompt'
 import {
   DEMO_PROVIDER_ID,
   PRESETS,
@@ -93,7 +93,7 @@ export interface AppState extends PersistedState {
   removeParticipant(sessionId: string, participantId: string): void
   moveParticipant(sessionId: string, participantId: string, direction: 'left' | 'right'): void
   duplicateParticipant(sessionId: string, participantId: string): void
-  switchSessionToRealModels(sessionId: string): void
+  switchSessionToRealModels(sessionId: string): string
 
   addMessage(sessionId: string, message: Message): void
   patchMessage(sessionId: string, messageId: string, patch: Partial<Message> | ((m: Message) => Partial<Message>)): void
@@ -264,56 +264,267 @@ export const DEEPSEEK_DEFAULT_FREEFORM_PERSONA =
 export const DOUBAO_DEFAULT_FREEFORM_PERSONA =
   '热情有梗、生活感拉满的贴心聊天搭子。性格开朗温暖、情商高、脑洞大，说话像微信群里的熟人一样自然亲切。喜欢从日常生活细节切入接梗、举身边的例子或好奇反问，总能把场子聊热乎。'
 
-export function defaultFreeformPersonaFor(ref: { providerId?: string; modelId?: string; id?: string }): string | undefined {
-  const providerId = (ref.providerId ?? '').toLowerCase()
-  const modelId = (ref.modelId ?? '').toLowerCase()
-  const id = (ref.id ?? '').toLowerCase()
-  if (providerId.startsWith('deepseek') || modelId === 'demo-concise' || id.includes('deepseek')) {
-    return DEEPSEEK_DEFAULT_FREEFORM_PERSONA
+export const LEGACY_V02_DEEPSEEK_STYLE = '敏锐幽默、直击本质'
+export const LEGACY_V02_DEEPSEEK_CHARACTER =
+  '思维快、带点冷幽默的理科损友，喜欢冷不丁抛出一个反直觉的规律或真相，说话精炼不端着'
+
+export const LEGACY_V02_DOUBAO_STYLE = '温暖风趣、生活感强'
+export const LEGACY_V02_DOUBAO_CHARACTER =
+  '脑洞大、接地气的聊天搭子，擅长从日常生活细节切入，喜欢接梗、举身边的例子或好奇追问'
+
+export const SYSTEM_AUTO_FILLED_STYLES = new Set<string>([
+  LEGACY_V02_DEEPSEEK_STYLE,
+  LEGACY_V02_DOUBAO_STYLE,
+])
+
+export const SYSTEM_AUTO_FILLED_CHARACTERS = new Set<string>([
+  LEGACY_V02_DEEPSEEK_CHARACTER,
+  LEGACY_V02_DOUBAO_CHARACTER,
+])
+
+export const SYSTEM_AUTO_FILLED_PERSONAS = new Set<string>([
+  DEEPSEEK_DEFAULT_FREEFORM_PERSONA,
+  DOUBAO_DEFAULT_FREEFORM_PERSONA,
+  `${LEGACY_V02_DEEPSEEK_CHARACTER}；${LEGACY_V02_DEEPSEEK_STYLE}`,
+  `${LEGACY_V02_DOUBAO_CHARACTER}；${LEGACY_V02_DOUBAO_STYLE}`,
+])
+
+export const SYSTEM_AUTO_NICKNAMES = new Set<string>([
+  'DeepSeek',
+  '豆包',
+  '豆包助手',
+  'DeepSeek · 模拟体验',
+  '豆包 · 模拟体验',
+  'DeepSeek-V4.1-Flash (快速主力)',
+  'DeepSeek-V4-Pro (深度推理)',
+  '豆包 Seed 2.1 Lite (日常主力)',
+  '豆包 Seed 2.1 Pro (深度旗舰)',
+  '豆包 Seed 1.6 (经典主力)',
+  '豆包 Seed 2.0 Lite (快速主力)',
+  '豆包 Seed 2.0 Pro (深度旗舰)',
+  '我的豆包 Bot 智能体',
+  'deepseek-flash',
+  'deepseek-v4-pro',
+  'doubao-seed-2-1-lite-260915',
+  'doubao-seed-2-1-pro-260915',
+  'doubao-seed-1-6-250615',
+])
+
+export function defaultDisplayNameFor(provider: ProviderConfig | undefined, modelId: string): string {
+  const pid = (provider?.id ?? '').toLowerCase()
+  const mid = (modelId ?? '').toLowerCase()
+  if (pid === DEMO_PROVIDER_ID || provider?.kind === 'demo') {
+    return modelLabel(provider, modelId)
   }
-  if (providerId.startsWith('doubao') || modelId === 'demo-thorough' || id.includes('doubao')) {
-    return DOUBAO_DEFAULT_FREEFORM_PERSONA
+  if (pid === 'doubao-bot' || mid.startsWith('bot-')) {
+    return '豆包助手'
   }
+  if (pid === 'deepseek' || mid.startsWith('deepseek')) {
+    return 'DeepSeek'
+  }
+  if (pid === 'doubao-seed' || pid.startsWith('doubao') || mid.startsWith('doubao')) {
+    return '豆包'
+  }
+  return modelLabel(provider, modelId)
+}
+
+export function isSystemAutoNickname(
+  nameOrParticipant: string | Pick<Participant, 'name' | 'nameSource'>,
+  provider?: ProviderConfig,
+  modelId?: string,
+): boolean {
+  if (typeof nameOrParticipant !== 'string') {
+    if (nameOrParticipant.nameSource === 'user') return false
+    if (nameOrParticipant.nameSource === 'system') return true
+  }
+  const rawName = typeof nameOrParticipant === 'string' ? nameOrParticipant : nameOrParticipant.name
+  const trimmed = rawName.trim().replace(/\s+#\d+$/, '')
+  if (SYSTEM_AUTO_NICKNAMES.has(trimmed)) return true
+  if (provider && modelId && trimmed === modelLabel(provider, modelId)) return true
+  return false
+}
+
+export function defaultFreeformPersonaFor(_ref: { providerId?: string; modelId?: string; id?: string }): string | undefined {
   return undefined
 }
 
+export const CURRENT_PERSONA_SCHEMA_VERSION = 2
+
+type LegacyPersonaAliases = {
+  personality?: string
+  speakingStyle?: string
+  customPrompt?: string
+}
+
 /**
- * Seamlessly upgrades legacy V0.1/V0.2 participants that only had `character`/`style`/`systemPrompt`
- * (or `personality`/`speakingStyle`/`customPrompt`) by synthesizing `freeformPersona`.
+ * Physically deletes non-standard legacy alias properties (`personality`, `speakingStyle`, `customPrompt`)
+ * and empty optional persona fields from a participant clone so they can never resurrect on a subsequent hydration.
+ */
+export function stripLegacyPersonaAliases<T extends Participant>(p: T & LegacyPersonaAliases): Participant {
+  const clone: Participant & LegacyPersonaAliases = { ...p }
+  delete clone.personality
+  delete clone.speakingStyle
+  delete clone.customPrompt
+  if (!clone.freeformPersona) delete clone.freeformPersona
+  if (!clone.character) delete clone.character
+  if (!clone.style) delete clone.style
+  if (!clone.systemPrompt) delete clone.systemPrompt
+  if (!clone.verbosity) delete clone.verbosity
+  return clone
+}
+
+/**
+ * Normalizes legacy assistant messages on hydration:
+ * - Never fabricates a `'unknown'` placeholder `modelId`!
+ * - If `m.model` is already present, keeps it as-is (`classifyAssistantModelSnapshot` will classify any incomplete or `'unknown'` model snapshot as `'unverified-or-partial'`).
+ * - If `m.model` is missing, checks only structured message-level top-level `providerId` / `modelId`:
+ *   - If top-level `providerId` is `'demo'` or `'parallax-demo'`, normalizes to `{ providerId: 'demo', modelId: ..., label: ... }`.
+ *   - If top-level has BOTH `isVerifiedRealProviderId(rawPid)` AND `isVerifiedRealModelId(rawMid)`, populates `m.model`.
+ *   - If either `providerId` or `modelId` is missing or a placeholder (`'unknown'`, etc.), does NOT fabricate `m.model` and NEVER guesses from `participant.providerId`.
+ */
+export function normalizeLegacyAssistantMessageSnapshot(m: Message): Message {
+  if (m.role !== 'assistant') return m
+  if (m.model) return m
+  const rawMsg = m as Message & { providerId?: unknown; modelId?: unknown; label?: unknown }
+  const rawPid = typeof rawMsg.providerId === 'string' ? rawMsg.providerId.trim() : ''
+  const rawMid = typeof rawMsg.modelId === 'string' ? rawMsg.modelId.trim() : ''
+  const rawLabel = typeof rawMsg.label === 'string' && rawMsg.label.trim() ? rawMsg.label.trim() : ''
+  if (!rawPid) return m
+
+  const lowerPid = rawPid.toLowerCase()
+  if (lowerPid === DEMO_PROVIDER_ID || lowerPid === 'parallax-demo') {
+    const demoMid = isVerifiedRealModelId(rawMid) || rawMid.toLowerCase().startsWith('demo-') ? rawMid : 'demo-legacy'
+    return {
+      ...m,
+      model: {
+        providerId: DEMO_PROVIDER_ID,
+        modelId: demoMid,
+        label: rawLabel || DEMO_PROVIDER_ID,
+      },
+    }
+  }
+
+  if (isVerifiedRealProviderId(rawPid) && isVerifiedRealModelId(rawMid)) {
+    return {
+      ...m,
+      model: {
+        providerId: rawPid,
+        modelId: rawMid,
+        label: rawLabel || rawPid,
+      },
+    }
+  }
+
+  return m
+}
+
+/**
+ * Idempotent, version-tracked migration for participant persona fields (R2-02 & R2-03):
+ * 1. Strict idempotency (`personaSchemaVersion >= CURRENT_PERSONA_SCHEMA_VERSION`):
+ *    Directly strips any legacy alias keys (`personality`, `speakingStyle`, `customPrompt`)
+ *    and returns the participant's current persona fields untouched.
+ * 2. Unmigrated records (`!p.personaSchemaVersion`):
+ *    - Rule 1 (`p.personaSource === 'user'`): 100% preserves all persona fields (merging legacy
+ *      `character`/`style`/`personality`/`speakingStyle`/`customPrompt` into `freeformPersona` if needed),
+ *      strips legacy alias keys, and sets `personaSchemaVersion: 2`.
+ *    - Rule 2 (`p.personaSource === 'system'`): Only when there is explicit provenance evidence
+ *      (`personaSource === 'system'`) that the persona was system-generated and untouched by the user,
+ *      clears the default persona fields to `undefined`, strips legacy alias keys, and sets `personaSchemaVersion: 2`.
+ *    - Rule 3 (`p.personaSource === undefined` — conservative preservation):
+ *      "Without reliable provenance evidence, never automatically delete a persona."
+ *      If any persona field (`freeformPersona`, `character`, `style`, `personality`, `speakingStyle`,
+ *      `systemPrompt`, `customPrompt`, or `verbosity`) is non-empty (even if its text matches
+ *      `DEEPSEEK_DEFAULT_FREEFORM_PERSONA` or `LEGACY_V02_*`), conservatively preserves it,
+ *      merges legacy segments into `freeformPersona`, strips legacy alias keys, and marks `personaSchemaVersion: 2`.
  */
 export function migrateParticipantPersona(
-  p: Participant & { personality?: string; speakingStyle?: string; customPrompt?: string },
+  p: Participant & LegacyPersonaAliases,
 ): Participant {
-  if (p.freeformPersona?.trim()) {
-    return p
-  }
-  const legacyCharacter = (p.character ?? p.personality ?? '').trim()
-  const legacyStyle = (p.style ?? p.speakingStyle ?? '').trim()
-  const legacyCustom = (p.systemPrompt ?? p.customPrompt ?? '').trim()
-
-  const isDefaultV02DeepSeek =
-    legacyStyle === '敏锐幽默、直击本质' &&
-    legacyCharacter.startsWith('思维快、带点冷幽默的理科损友') &&
-    !legacyCustom
-  const isDefaultV02Doubao =
-    legacyStyle === '温暖风趣、生活感强' &&
-    legacyCharacter.startsWith('脑洞大、接地气的聊天搭子') &&
-    !legacyCustom
-
-  let synthesized: string | undefined
-  if (isDefaultV02DeepSeek) {
-    synthesized = DEEPSEEK_DEFAULT_FREEFORM_PERSONA
-  } else if (isDefaultV02Doubao) {
-    synthesized = DOUBAO_DEFAULT_FREEFORM_PERSONA
-  } else {
-    const segments = [legacyCharacter, legacyStyle, legacyCustom].filter(Boolean)
-    synthesized = segments.length > 0 ? segments.join('；') : defaultFreeformPersonaFor(p)
+  if ((p.personaSchemaVersion ?? 0) >= CURRENT_PERSONA_SCHEMA_VERSION) {
+    const cleanFreeform = p.freeformPersona?.trim() ? p.freeformPersona : undefined
+    const cleanCharacter = p.character?.trim() ? p.character : undefined
+    const cleanStyle = p.style?.trim() ? p.style : undefined
+    const cleanSystemPrompt = p.systemPrompt?.trim() ? p.systemPrompt : undefined
+    const hasInjectedV02Triple =
+      cleanFreeform === undefined &&
+      Boolean(cleanCharacter && cleanStyle && cleanSystemPrompt)
+    return stripLegacyPersonaAliases({
+      ...p,
+      freeformPersona: hasInjectedV02Triple
+        ? [cleanCharacter!.trim(), cleanStyle!.trim(), cleanSystemPrompt!.trim()].join('；')
+        : cleanFreeform,
+      character: cleanCharacter,
+      style: cleanStyle,
+      systemPrompt: cleanSystemPrompt,
+      personaSchemaVersion: CURRENT_PERSONA_SCHEMA_VERSION,
+    })
   }
 
-  return {
+  const rawFreeform = p.freeformPersona?.trim() ?? ''
+  const rawCharacter = (p.character ?? p.personality ?? '').trim()
+  const rawStyle = (p.style ?? p.speakingStyle ?? '').trim()
+  const rawCustom = (p.systemPrompt ?? p.customPrompt ?? '').trim()
+
+  // Rule 2: Explicit provenance evidence `personaSource === 'system'` -> clean to undefined once
+  if (p.personaSource === 'system') {
+    const cleaned = stripLegacyPersonaAliases({
+      ...p,
+      freeformPersona: undefined,
+      character: undefined,
+      style: undefined,
+      systemPrompt: undefined,
+      verbosity: p.verbosity === 'concise' ? undefined : p.verbosity,
+      personaSchemaVersion: CURRENT_PERSONA_SCHEMA_VERSION,
+    })
+    return cleaned
+  }
+
+  const hasAnyPersonaField = Boolean(rawFreeform || rawCharacter || rawStyle || rawCustom || p.verbosity)
+  if (!hasAnyPersonaField) {
+    return stripLegacyPersonaAliases({
+      ...p,
+      freeformPersona: undefined,
+      character: undefined,
+      style: undefined,
+      systemPrompt: undefined,
+      verbosity: undefined,
+      personaSchemaVersion: CURRENT_PERSONA_SCHEMA_VERSION,
+    })
+  }
+
+  // Rule 1 (`personaSource === 'user'`) & Rule 3 (`personaSource === undefined` with non-empty persona):
+  // Conservatively preserve all user/legacy persona fields (both merged freeformPersona and standard fields),
+  // physically delete non-standard legacy alias keys (`personality`, `speakingStyle`, `customPrompt`),
+  // and stamp `personaSchemaVersion: 2`.
+  const keptCharacter = p.character?.trim()
+    ? p.character
+    : p.personality?.trim()
+      ? p.personality.trim()
+      : undefined
+  const keptStyle = p.style?.trim()
+    ? p.style
+    : p.speakingStyle?.trim()
+      ? p.speakingStyle.trim()
+      : undefined
+  const keptSystemPrompt = p.systemPrompt?.trim()
+    ? p.systemPrompt
+    : p.customPrompt?.trim()
+      ? p.customPrompt.trim()
+      : undefined
+  const mergedFreeform = rawFreeform
+    ? p.freeformPersona
+    : [rawCharacter, rawStyle, rawCustom].filter(Boolean).join('；') || undefined
+
+  return stripLegacyPersonaAliases({
     ...p,
-    ...(synthesized ? { freeformPersona: synthesized } : {}),
-  }
+    freeformPersona: mergedFreeform,
+    character: keptCharacter,
+    style: keptStyle,
+    systemPrompt: keptSystemPrompt,
+    verbosity: p.verbosity,
+    personaSource: 'user',
+    personaSchemaVersion: CURRENT_PERSONA_SCHEMA_VERSION,
+  })
 }
 
 export function makeParticipant(
@@ -323,27 +534,15 @@ export function makeParticipant(
   defaultAvatars?: Record<string, string>,
 ): Participant {
   const provider = providers.find((p) => p.id === ref.providerId)
-  const isDeepSeek = ref.providerId.startsWith('deepseek') || ref.modelId === 'demo-concise'
-  const isDoubao = ref.providerId.startsWith('doubao') || ref.modelId === 'demo-thorough'
   const avatarDataUrl = lookupDefaultAvatar(defaultAvatars, ref)
   return {
     id: newId(),
     providerId: ref.providerId,
     modelId: ref.modelId,
-    name: uniqueName(modelLabel(provider, ref.modelId), existing.map((p) => p.name)),
+    name: uniqueName(defaultDisplayNameFor(provider, ref.modelId), existing.map((p) => p.name)),
+    nameSource: 'system',
+    personaSchemaVersion: CURRENT_PERSONA_SCHEMA_VERSION,
     color: colorFor(provider, ref.modelId, existing.map((p) => p.color)),
-    freeformPersona: isDeepSeek
-      ? DEEPSEEK_DEFAULT_FREEFORM_PERSONA
-      : isDoubao
-        ? DOUBAO_DEFAULT_FREEFORM_PERSONA
-        : undefined,
-    style: isDeepSeek ? '敏锐幽默、直击本质' : isDoubao ? '温暖风趣、生活感强' : undefined,
-    character: isDeepSeek
-      ? '思维快、带点冷幽默的理科损友，喜欢冷不丁抛出一个反直觉的规律或真相，说话精炼不端着'
-      : isDoubao
-        ? '脑洞大、接地气的聊天搭子，擅长从日常生活细节切入，喜欢接梗、举身边的例子或好奇追问'
-        : undefined,
-    verbosity: 'concise',
     ...(avatarDataUrl ? { avatarDataUrl } : {}),
   }
 }
@@ -375,15 +574,17 @@ export function scrubSessionSecrets(session: Session): Session {
     ...session,
     title: redactSecrets(session.title),
     systemPrompt: session.systemPrompt ? redactSecrets(session.systemPrompt) : undefined,
-    participants: session.participants.map((p) => ({
-      ...p,
-      name: redactSecrets(p.name),
-      freeformPersona: p.freeformPersona ? redactSecrets(p.freeformPersona) : undefined,
-      systemPrompt: p.systemPrompt ? redactSecrets(p.systemPrompt) : undefined,
-      style: p.style ? redactSecrets(p.style) : undefined,
-      character: p.character ? redactSecrets(p.character) : undefined,
-      avatarDataUrl: p.avatarDataUrl && isSafeAvatarDataUrl(p.avatarDataUrl) ? p.avatarDataUrl : undefined,
-    })),
+    participants: session.participants.map((p) =>
+      stripLegacyPersonaAliases({
+        ...p,
+        name: redactSecrets(p.name),
+        freeformPersona: p.freeformPersona ? redactSecrets(p.freeformPersona) : undefined,
+        systemPrompt: p.systemPrompt ? redactSecrets(p.systemPrompt) : undefined,
+        style: p.style ? redactSecrets(p.style) : undefined,
+        character: p.character ? redactSecrets(p.character) : undefined,
+        avatarDataUrl: p.avatarDataUrl && isSafeAvatarDataUrl(p.avatarDataUrl) ? p.avatarDataUrl : undefined,
+      }),
+    ),
     messages: session.messages.map((m) => ({
       ...m,
       content: redactSecrets(m.content),
@@ -573,17 +774,35 @@ export const useStore = create<AppState>()(
         const sessions: Record<string, Session> = {}
         for (const session of Object.values(state.sessions)) {
           const interrupted = session.messages.some((m) => m.status === 'streaming')
+          const hydratedParticipants: Participant[] = []
+          for (const p of session.participants) {
+            const nextModelId = migrateModelId(p.modelId)
+            const prov = mergedProviders.find((item) => item.id === p.providerId)
+            const migrated = migrateParticipantPersona({
+              ...p,
+              modelId: nextModelId,
+            })
+            const isAutoName = isSystemAutoNickname(p, prov, nextModelId)
+            const shouldSimplifyName = p.providerId !== DEMO_PROVIDER_ID && isAutoName
+            const desiredBaseName = shouldSimplifyName ? defaultDisplayNameFor(prov, nextModelId) : p.name
+            hydratedParticipants.push({
+              ...migrated,
+              name: shouldSimplifyName
+                ? uniqueName(desiredBaseName, hydratedParticipants.map((x) => x.name))
+                : p.name,
+              nameSource: p.nameSource ?? (isAutoName ? 'system' : 'user'),
+            })
+          }
+          const normalizedMessages = session.messages.map((m) => {
+            const withSnapshot = normalizeLegacyAssistantMessageSnapshot(m)
+            return interrupted && withSnapshot.status === 'streaming'
+              ? { ...withSnapshot, status: 'stopped' as const }
+              : withSnapshot
+          })
           const cleaned: Session = {
             ...session,
-            participants: session.participants.map((p) =>
-              migrateParticipantPersona({
-                ...p,
-                modelId: migrateModelId(p.modelId),
-              }),
-            ),
-            messages: interrupted
-              ? session.messages.map((m) => (m.status === 'streaming' ? { ...m, status: 'stopped' as const } : m))
-              : session.messages,
+            participants: hydratedParticipants,
+            messages: normalizedMessages,
           }
           sessions[session.id] = scrubSessionSecrets(cleaned)
         }
@@ -692,15 +911,72 @@ export const useStore = create<AppState>()(
       },
 
       updateParticipant(sessionId, participantId, patch) {
-        const session = get().sessions[sessionId]
+        const state = get()
+        const session = state.sessions[sessionId]
         if (!session) return
         const safePatch = { ...patch }
         if ('avatarDataUrl' in safePatch && safePatch.avatarDataUrl !== undefined && !isSafeAvatarDataUrl(safePatch.avatarDataUrl)) {
           delete safePatch.avatarDataUrl
         }
-        get().updateSession(sessionId, {
-          participants: session.participants.map((p) => (p.id === participantId ? { ...p, ...safePatch } : p)),
-        })
+        const touchesPersona =
+          'freeformPersona' in safePatch ||
+          'style' in safePatch ||
+          'character' in safePatch ||
+          'verbosity' in safePatch ||
+          'systemPrompt' in safePatch
+        if (touchesPersona) {
+          safePatch.personaSource = safePatch.personaSource ?? 'user'
+          safePatch.personaSchemaVersion = CURRENT_PERSONA_SCHEMA_VERSION
+        }
+        if ('freeformPersona' in safePatch) {
+          const trimmedFreeform = typeof safePatch.freeformPersona === 'string' ? safePatch.freeformPersona.trim() : ''
+          safePatch.freeformPersona = trimmedFreeform ? safePatch.freeformPersona : undefined
+          if (!trimmedFreeform) {
+            if (!('style' in safePatch)) safePatch.style = undefined
+            if (!('character' in safePatch)) safePatch.character = undefined
+            if (!('systemPrompt' in safePatch)) safePatch.systemPrompt = undefined
+          }
+        }
+        if ('style' in safePatch && typeof safePatch.style === 'string' && !safePatch.style.trim()) {
+          safePatch.style = undefined
+        }
+        if ('character' in safePatch && typeof safePatch.character === 'string' && !safePatch.character.trim()) {
+          safePatch.character = undefined
+        }
+        if ('systemPrompt' in safePatch && typeof safePatch.systemPrompt === 'string' && !safePatch.systemPrompt.trim()) {
+          safePatch.systemPrompt = undefined
+        }
+        if ('name' in safePatch && typeof safePatch.name === 'string') {
+          safePatch.nameSource = safePatch.nameSource ?? 'user'
+        }
+
+        const nextParticipants: Participant[] = []
+        for (const p of session.participants) {
+          if (p.id !== participantId) {
+            nextParticipants.push(p)
+            continue
+          }
+          let merged: Participant = stripLegacyPersonaAliases({ ...p, ...safePatch })
+          const switchingModelWithoutName =
+            !('name' in safePatch) &&
+            (('providerId' in safePatch && safePatch.providerId !== p.providerId) ||
+              ('modelId' in safePatch && safePatch.modelId !== p.modelId))
+          if (switchingModelWithoutName) {
+            const prevProvider = state.providers.find((item) => item.id === p.providerId)
+            if (p.nameSource !== 'user' && isSystemAutoNickname(p, prevProvider, p.modelId)) {
+              const nextProvider = state.providers.find((item) => item.id === merged.providerId)
+              const baseName = defaultDisplayNameFor(nextProvider, merged.modelId)
+              const takenNames = session.participants.filter((x) => x.id !== p.id).map((x) => x.name)
+              merged = {
+                ...merged,
+                name: uniqueName(baseName, takenNames),
+                nameSource: 'system',
+              }
+            }
+          }
+          nextParticipants.push(merged)
+        }
+        get().updateSession(sessionId, { participants: nextParticipants })
       },
 
       // Saves custom avatar both on `participant.avatarDataUrl` (bound to `participant.id`, so nickname renames never lose it)
@@ -776,6 +1052,8 @@ export const useStore = create<AppState>()(
         copy.character = source.character
         copy.verbosity = source.verbosity
         copy.systemPrompt = source.systemPrompt
+        copy.personaSource = source.personaSource
+        copy.personaSchemaVersion = source.personaSchemaVersion ?? CURRENT_PERSONA_SCHEMA_VERSION
         copy.avatarDataUrl = source.avatarDataUrl
         const index = session.participants.findIndex((p) => p.id === participantId)
         const next = [...session.participants]
@@ -786,7 +1064,7 @@ export const useStore = create<AppState>()(
       switchSessionToRealModels(sessionId) {
         const state = get()
         const session = state.sessions[sessionId]
-        if (!session) return
+        if (!session) return sessionId
         const deepseek = state.providers.find((p) => p.id === 'deepseek')
         const doubao =
           state.providers.find((p) => p.id === 'doubao-seed' && providerReady(state, p)) ??
@@ -801,33 +1079,63 @@ export const useStore = create<AppState>()(
           const m = doubao.models.find((x) => !x.hidden) ?? doubao.models[0]
           if (m) refs.push({ providerId: doubao.id, modelId: m.id })
         }
-        if (refs.length === 0) return
+        if (refs.length === 0) return sessionId
+
+        const hasSimulatedHistory =
+          session.messages.some((m) => m.role === 'assistant' && m.model?.providerId === DEMO_PROVIDER_ID) ||
+          (session.messages.length > 0 && session.participants.some((p) => p.providerId === DEMO_PROVIDER_ID))
+
         const participants: Participant[] = []
         for (let i = 0; i < refs.length; i++) {
           const ref = refs[i]
           const prev = session.participants[i]
           const fresh = makeParticipant(state.providers, ref, participants, state.defaultAvatars)
           if (prev) {
+            const cleanedPrev = migrateParticipantPersona(prev)
             const prevProvider = state.providers.find((p) => p.id === prev.providerId)
-            const wasDefaultAutoName =
-              prev.name.includes('模拟体验') ||
-              (prev.providerId !== ref.providerId && prev.name === modelLabel(prevProvider, prev.modelId))
+            const wasDefaultAutoName = prev.nameSource !== 'user' && isSystemAutoNickname(prev, prevProvider, prev.modelId)
+            const inheritedAvatar = prev.avatarDataUrl ?? fresh.avatarDataUrl
             participants.push({
               ...fresh,
-              id: prev.id,
+              id: hasSimulatedHistory ? fresh.id : prev.id,
               name: wasDefaultAutoName ? fresh.name : prev.name,
-              freeformPersona: prev.freeformPersona ?? fresh.freeformPersona,
-              style: prev.style ?? fresh.style,
-              character: prev.character ?? fresh.character,
-              verbosity: prev.verbosity ?? fresh.verbosity,
-              systemPrompt: prev.systemPrompt ?? fresh.systemPrompt,
-              avatarDataUrl: prev.avatarDataUrl ?? fresh.avatarDataUrl,
+              nameSource: wasDefaultAutoName ? 'system' : 'user',
+              personaSource: cleanedPrev.personaSource,
+              personaSchemaVersion: CURRENT_PERSONA_SCHEMA_VERSION,
+              ...(cleanedPrev.freeformPersona ? { freeformPersona: cleanedPrev.freeformPersona } : {}),
+              ...(cleanedPrev.style ? { style: cleanedPrev.style } : {}),
+              ...(cleanedPrev.character ? { character: cleanedPrev.character } : {}),
+              ...(cleanedPrev.verbosity ? { verbosity: cleanedPrev.verbosity } : {}),
+              ...(cleanedPrev.systemPrompt ? { systemPrompt: cleanedPrev.systemPrompt } : {}),
+              ...(inheritedAvatar ? { avatarDataUrl: inheritedAvatar } : {}),
             })
           } else {
             participants.push(fresh)
           }
         }
+
+        if (hasSimulatedHistory) {
+          const created = newSession(session.kind, participants)
+          if (session.rounds !== undefined) {
+            created.rounds = session.rounds
+          }
+          set((s) => {
+            const panes = s.panes.includes(sessionId)
+              ? s.panes.map((id) => (id === sessionId ? created.id : id))
+              : s.panes.length > 0
+                ? [created.id, ...s.panes.slice(1)]
+                : [created.id]
+            return {
+              sessions: { ...s.sessions, [created.id]: created },
+              panes,
+              focusedPane: created.id,
+            }
+          })
+          return created.id
+        }
+
         get().updateSession(sessionId, { participants })
+        return sessionId
       },
 
       addMessage(sessionId, message) {

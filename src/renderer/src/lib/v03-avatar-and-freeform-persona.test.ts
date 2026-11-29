@@ -168,8 +168,12 @@ describe('V0.3 Recognizable Service Avatars, Freeform Persona & WeChat Auto Grou
 
       const session = useStore.getState().sessions[sessionId]
       const [ds, db] = session.participants
-      expect(ds.freeformPersona).toBe(DEEPSEEK_DEFAULT_FREEFORM_PERSONA)
-      expect(db.freeformPersona).toBe(DOUBAO_DEFAULT_FREEFORM_PERSONA)
+      expect(ds.name).toBe('DeepSeek')
+      expect(db.name).toBe('豆包')
+      expect(ds.freeformPersona).toBeUndefined()
+      expect(db.freeformPersona).toBeUndefined()
+      expect(DEEPSEEK_DEFAULT_FREEFORM_PERSONA).toContain('理科老友')
+      expect(DOUBAO_DEFAULT_FREEFORM_PERSONA).toContain('聊天搭子')
 
       // Update with highly personalized & emotional freeform persona text
       const customFreeform =

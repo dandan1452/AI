@@ -291,6 +291,14 @@ async function main() {
 
     const freeformInput = page.getByTestId('participant-freeform-persona-input');
     const initialPersona = await freeformInput.inputValue();
+    if (initialPersona !== '') {
+      throw new Error('Expected initial default freeformPersona to be empty string in V0.3.1, got: ' + initialPersona);
+    }
+
+    const currentModelText = await page.getByTestId('participant-current-model-id').innerText();
+    if (!currentModelText.includes('当前调用模型:')) {
+      throw new Error('Missing participant-current-model-id badge in modal: ' + currentModelText);
+    }
 
     // Click an inspiration tag ("夸夸群群主") and verify it populates the freeform textarea
     await page.getByTestId('persona-preset-夸夸群群主').click();
@@ -304,6 +312,7 @@ async function main() {
     return {
       step: 'step2_freeform_persona_modal_pass',
       initialPersonaLength: initialPersona.length,
+      currentModelText,
       afterPresetPersonaPreview: afterPresetPersona.slice(0, 32),
     };
   }`)

@@ -11,7 +11,7 @@ import { processAvatarFile } from '../lib/avatar'
 import { handleFor } from '../lib/prompt'
 import { providerIdentityBadge } from '../lib/providers/presets'
 import type { ParticipantVerbosity, Session } from '../lib/types'
-import { defaultFreeformPersonaFor, modelLabel, useStore } from '../store'
+import { defaultDisplayNameFor, useStore } from '../store'
 import { ModelPicker } from './ModelPicker'
 import { Button, Dialog, IconButton, ParticipantAvatar, Segmented, cn, inputClass } from './ui'
 
@@ -79,7 +79,6 @@ export function ParticipantPersonaModal({
 
   const currentPersona =
     participant.freeformPersona ??
-    defaultFreeformPersonaFor(participant) ??
     [participant.character, participant.style, participant.systemPrompt].filter(Boolean).join('；')
 
   const onAvatarFileSelected = async (file: File | undefined) => {
@@ -152,10 +151,16 @@ export function ParticipantPersonaModal({
               size="xl"
             />
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span className="truncate text-sm font-semibold text-fg">{participant.name}</span>
                 <span className="shrink-0 rounded-md bg-surface px-1.5 py-0.5 text-[11px] font-medium text-muted">
                   {providerIdentityBadge(provider)}
+                </span>
+                <span
+                  data-testid="participant-current-model-id"
+                  className="shrink-0 rounded-md bg-surface px-1.5 py-0.5 font-mono text-[11px] text-subtle"
+                >
+                  当前调用模型: {participant.modelId}
                 </span>
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -240,7 +245,10 @@ export function ParticipantPersonaModal({
             onChange={(e) => update(session.id, participant.id, { name: e.target.value })}
             onBlur={(e) => {
               if (!e.target.value.trim()) {
-                update(session.id, participant.id, { name: modelLabel(provider, participant.modelId) })
+                update(session.id, participant.id, {
+                  name: defaultDisplayNameFor(provider, participant.modelId),
+                  nameSource: 'system',
+                })
               }
             }}
           />
@@ -255,12 +263,17 @@ export function ParticipantPersonaModal({
             <button
               type="button"
               onClick={() => {
-                const def = defaultFreeformPersonaFor(participant) ?? ''
-                update(session.id, participant.id, { freeformPersona: def })
+                update(session.id, participant.id, {
+                  freeformPersona: undefined,
+                  style: undefined,
+                  character: undefined,
+                  systemPrompt: undefined,
+                  verbosity: undefined,
+                })
               }}
               className="text-[11px] text-accent hover:underline"
             >
-              还原默认人设
+              清空人设（恢复默认无预设）
             </button>
           </div>
 
@@ -307,10 +320,11 @@ export function ParticipantPersonaModal({
         {/* 4. Minimal Auxiliary Reply Length Option */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <span className="text-xs font-medium text-muted">每次回话长度</span>
-          <Segmented<ParticipantVerbosity>
-            value={participant.verbosity ?? 'concise'}
-            onChange={(verbosity) => update(session.id, participant.id, { verbosity })}
+          <Segmented<ParticipantVerbosity | ''>
+            value={participant.verbosity ?? ''}
+            onChange={(verbosity) => update(session.id, participant.id, { verbosity: verbosity || undefined })}
             options={[
+              { value: '', label: '默认（不限）' },
               { value: 'concise', label: '短句快聊' },
               { value: 'balanced', label: '自然适中' },
               { value: 'detailed', label: '展开细聊' },
